@@ -15,9 +15,14 @@ app.use("/auth/otp", rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHea
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, { cors: { origin: process.env.CORS_ORIGIN?.split(",") || "*" } });
-const pool = process.env.DATABASE_URL ? new Pool({
+const databaseConfig = process.env.DATABASE_URL ? {
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: false }
+} : null;
+// Keep Messenger tables isolated from every other NEXUS project sharing this database.
+const pool = databaseConfig ? new Pool({
+  ...databaseConfig,
+  options: "-c search_path=nexus_messenger,public"
 }) : null;
 const PORT = Number(process.env.PORT || 3000);
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -284,6 +289,10 @@ app.use((err, _req, res, _next) => {
 
 async function start() {
   if (pool) {
+    // Bootstrap the dedicated schema before opening queries with its search_path.
+    const bootstrapPool = new Pool(databaseConfig);
+    await bootstrapPool.query("CREATE SCHEMA IF NOT EXISTS nexus_messenger");
+    await bootstrapPool.end();
     await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
