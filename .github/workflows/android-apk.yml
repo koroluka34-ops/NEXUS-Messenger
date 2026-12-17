@@ -32,8 +32,12 @@ jobs:
           retention-days: 14
 
   release:
-    if: ${{ secrets.NEXUS_KEYSTORE_BASE64 != '' && secrets.NEXUS_KEYSTORE_PASSWORD != '' && secrets.NEXUS_KEY_ALIAS != '' && secrets.NEXUS_KEY_PASSWORD != '' }}
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.NEXUS_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.NEXUS_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.NEXUS_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.NEXUS_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -44,18 +48,18 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Restore signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.NEXUS_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.NEXUS_KEYSTORE_PASSWORD }}
+        if: env.KEYSTORE_BASE64 != '' && env.KEYSTORE_PASSWORD != '' && env.KEY_ALIAS != '' && env.KEY_PASSWORD != ''
         run: |
           echo "$KEYSTORE_BASE64" | base64 --decode > nexus-release.jks
           echo "NEXUS_KEYSTORE_PATH=$PWD/nexus-release.jks" >> "$GITHUB_ENV"
           echo "NEXUS_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "NEXUS_KEY_PASSWORD=${{ secrets.NEXUS_KEY_PASSWORD }}" >> "$GITHUB_ENV"
-          echo "NEXUS_KEY_ALIAS=${{ secrets.NEXUS_KEY_ALIAS }}" >> "$GITHUB_ENV"
+          echo "NEXUS_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "NEXUS_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
       - name: Build signed release APK
+        if: env.KEYSTORE_BASE64 != '' && env.KEYSTORE_PASSWORD != '' && env.KEY_ALIAS != '' && env.KEY_PASSWORD != ''
         run: gradle assembleRelease --no-daemon
       - name: Publish update
+        if: env.KEYSTORE_BASE64 != '' && env.KEYSTORE_PASSWORD != '' && env.KEY_ALIAS != '' && env.KEY_PASSWORD != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.3.0
