@@ -89,6 +89,11 @@ fun NexusApp(context: Context) {
     val scope = rememberCoroutineScope()
     var serverUrl by remember { mutableStateOf(api.baseUrl) }
     var phone by remember { mutableStateOf("") }
+    var countryCode by remember { mutableStateOf("+380") }
+    var countryMenu by remember { mutableStateOf(false) }
+    var firstName by remember { mutableStateOf("") }
+    var lastName by remember { mutableStateOf("") }
+    var profileSetup by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
     var otpSent by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf(api.token) }
@@ -135,14 +140,38 @@ fun NexusApp(context: Context) {
         }
     }
     LaunchedEffect(token) {
-        if (!token.isNullOrBlank() && api.baseUrl.isNotBlank()) {
+        if (!token.isNullOrBlank() && api.baseUrl.isNotBlank() && !profileSetup) {
             try { loadAccount() } catch (e: Exception) { error = e.message ?: "Не удалось загрузить аккаунт" }
         }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
-            if (token.isNullOrBlank() || myNexusId.isBlank()) {
+            if (profileSetup) {
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                    Text("NEXUS", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    Spacer(Modifier.height(28.dp))
+                    Text("Как тебя зовут?", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                    Text("Заполни профиль, как при регистрации в Telegram.", color = Muted, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp, bottom = 22.dp))
+                    OutlinedTextField(firstName, { firstName = it.take(32) }, Modifier.fillMaxWidth(), label = { Text("Имя") }, singleLine = true)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(lastName, { lastName = it.take(32) }, Modifier.fillMaxWidth(), label = { Text("Фамилия (необязательно)") }, singleLine = true)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = {
+                        launchTask {
+                            val result = api.request("/auth/profile/setup", "POST", JSONObject().put("firstName", firstName).put("lastName", lastName))
+                            val me = result.getJSONObject("user")
+                            myNexusId = me.optString("nexus_id")
+                            myName = me.optString("display_name")
+                            profileSetup = false
+                            loadAccount()
+                        }
+                    }, enabled = !busy && firstName.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (busy) "Сохраняем..." else "Продолжить")
+                    }
+                    if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(top = 12.dp))
+                }
+            } else if (token.isNullOrBlank() || myNexusId.isBlank()) {
                 Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
                     Text("NEXUS", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                     Text("СВОЙ МЕССЕНДЖЕР", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
@@ -151,27 +180,43 @@ fun NexusApp(context: Context) {
                     OutlinedTextField(serverUrl, { serverUrl = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS адрес API") }, placeholder = { Text("https://твой-сервер.onrender.com") }, singleLine = true)
                     Button(onClick = { api.baseUrl = serverUrl; launchTask { api.request("/health", authorized = false); info = "Сервер доступен" } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить сервер") }
                     Spacer(Modifier.height(18.dp))
-                    OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("Номер телефона") }, placeholder = { Text("+380...") }, singleLine = true)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            OutlinedButton(onClick = { countryMenu = true }) { Text(countryCode) }
+                            DropdownMenu(expanded = countryMenu, onDismissRequest = { countryMenu = false }) {
+                                listOf("+380" to "Украина", "+1" to "США/Канада", "+44" to "Великобритания", "+49" to "Германия", "+48" to "Польша", "+33" to "Франция", "+90" to "Турция", "+7" to "Казахстан/Россия").forEach { item ->
+                                    DropdownMenuItem(text = { Text(item.second + "  " + item.first) }, onClick = { countryCode = item.first; countryMenu = false })
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(phone, { phone = it.filter { ch -> ch.isDigit() }.take(14) }, Modifier.weight(1f), label = { Text("Номер телефона") }, placeholder = { Text("Номер без кода страны") }, singleLine = true)
+                    }
                     if (otpSent) OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("SMS-код") }, singleLine = true)
                     Button(onClick = {
                         api.baseUrl = serverUrl
                         launchTask {
                             if (!otpSent) {
-                                api.request("/auth/otp/start", "POST", JSONObject().put("phone", phone), false)
+                                api.request("/auth/otp/start", "POST", JSONObject().put("phone", countryCode + phone.trimStart('0')), false)
                                 otpSent = true
                                 info = "Код отправлен. Проверь SMS."
                             } else {
-                                val result = api.request("/auth/otp/verify", "POST", JSONObject().put("phone", phone).put("code", code), false)
+                                val result = api.request("/auth/otp/verify", "POST", JSONObject().put("phone", countryCode + phone.trimStart('0')).put("code", code), false)
                                 api.token = result.getString("token")
                                 token = api.token
                                 val me = result.getJSONObject("user")
-                                myNexusId = me.optString("nexus_id")
-                                myName = me.optString("display_name")
-                                info = "Добро пожаловать в NEXUS!"
-                                loadAccount()
+                                if (result.optBoolean("needs_profile", false)) {
+                                    profileSetup = true
+                                    info = ""
+                                } else {
+                                    myNexusId = me.optString("nexus_id")
+                                    myName = me.optString("display_name")
+                                    info = "С возвращением в NEXUS!"
+                                    loadAccount()
+                                }
                             }
                         }
-                    }, enabled = !busy && serverUrl.startsWith("https://") && phone.isNotBlank() && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
+                    }, enabled = !busy && serverUrl.startsWith("https://") && phone.length >= 7 && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
                         Text(if (busy) "Подожди..." else if (otpSent) "Подтвердить код" else "Получить SMS-код")
                     }
                     if (otpSent) TextButton(onClick = { otpSent = false; code = "" }) { Text("Изменить номер") }
