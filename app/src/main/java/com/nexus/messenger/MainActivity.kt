@@ -265,7 +265,7 @@ fun NexusApp(context: Context) {
                     Text("СВОЙ МЕССЕНДЖЕР", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
                     Spacer(Modifier.height(28.dp))
                     Text("Вход или регистрация", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Укажи номер телефона — отправим код подтверждения.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
+                    Text("Укажи номер телефона для тестовой регистрации.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box {
                             OutlinedButton(onClick = { countryMenu = true }) { Text(countryCode) }
@@ -278,13 +278,13 @@ fun NexusApp(context: Context) {
                         Spacer(Modifier.width(8.dp))
                         OutlinedTextField(phone, { phone = it.filter { ch -> ch.isDigit() }.take(14) }, Modifier.weight(1f), label = { Text("Номер телефона") }, placeholder = { Text("Номер без кода страны") }, singleLine = true)
                     }
-                    if (otpSent) OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("SMS-код") }, singleLine = true)
+                    if (otpSent) OutlinedTextField(code, { code = it.filter { ch -> ch.isDigit() }.take(6) }, Modifier.fillMaxWidth(), label = { Text("Тестовый код: 123456") }, singleLine = true)
                     Button(onClick = {
                         launchTask {
                             if (!otpSent) {
                                 api.request("/auth/otp/start", "POST", JSONObject().put("phone", countryCode + phone.trimStart('0')), false)
                                 otpSent = true
-                                info = "Код отправлен. Проверь SMS."
+                                info = "Тестовый код: 123456"
                             } else {
                                 val result = api.request("/auth/otp/verify", "POST", JSONObject().put("phone", countryCode + phone.trimStart('0')).put("code", code), false)
                                 api.token = result.getString("token")
@@ -302,12 +302,12 @@ fun NexusApp(context: Context) {
                             }
                         }
                     }, enabled = !busy && phone.length >= 7 && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
-                        Text(if (busy) "Подожди..." else if (otpSent) "Подтвердить код" else "Получить SMS-код")
+                        Text(if (busy) "Подожди..." else if (otpSent) "Войти с тестовым кодом" else "Продолжить")
                     }
                     if (otpSent) TextButton(onClick = { otpSent = false; code = "" }) { Text("Изменить номер") }
                     if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(top = 12.dp))
                     if (info.isNotBlank()) Text(info, color = Color(0xFF66D9A4), modifier = Modifier.padding(top = 12.dp))
-                    Text("Регистрация защищена SMS-кодом.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
+                    Text("ТЕСТОВЫЙ РЕЖИМ • SMS пока не отправляются", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
                 }
             } else if (activeChat != null) {
                 Column(Modifier.fillMaxSize()) {
