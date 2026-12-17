@@ -131,10 +131,8 @@ private fun startNexusApkDownload(context: Context, update: NexusUpdate, onStatu
 }
 
 private class NexusApi(context: Context) {
+    val baseUrl: String = "https://nexus-messenger-api-gfsx.onrender.com"
     private val prefs = context.getSharedPreferences("nexus_session", Context.MODE_PRIVATE)
-    var baseUrl: String
-        get() = prefs.getString("base_url", "") ?: ""
-        set(value) { prefs.edit().putString("base_url", value.trim().trimEnd('/')).apply() }
     var token: String?
         get() = prefs.getString("token", null)
         set(value) { prefs.edit().putString("token", value).apply() }
@@ -173,7 +171,6 @@ fun NexusApp(context: Context) {
     var updateStatus by remember { mutableStateOf("") }
     var checkingUpdate by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var serverUrl by remember { mutableStateOf(api.baseUrl) }
     var phone by remember { mutableStateOf("") }
     var countryCode by remember { mutableStateOf("+380") }
     var countryMenu by remember { mutableStateOf(false) }
@@ -231,7 +228,7 @@ fun NexusApp(context: Context) {
         finally { checkingUpdate = false }
     }
     LaunchedEffect(token) {
-        if (!token.isNullOrBlank() && api.baseUrl.isNotBlank() && !profileSetup) {
+        if (!token.isNullOrBlank() && !profileSetup) {
             try { loadAccount() } catch (e: Exception) { error = e.message ?: "Не удалось загрузить аккаунт" }
         }
     }
@@ -267,10 +264,8 @@ fun NexusApp(context: Context) {
                     Text("NEXUS", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                     Text("СВОЙ МЕССЕНДЖЕР", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
                     Spacer(Modifier.height(28.dp))
-                    Text("Подключение к серверу", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(serverUrl, { serverUrl = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS адрес API") }, placeholder = { Text("https://твой-сервер.onrender.com") }, singleLine = true)
-                    Button(onClick = { api.baseUrl = serverUrl; launchTask { api.request("/health", authorized = false); info = "Сервер доступен" } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить сервер") }
-                    Spacer(Modifier.height(18.dp))
+                    Text("Вход или регистрация", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Укажи номер телефона — отправим код подтверждения.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box {
                             OutlinedButton(onClick = { countryMenu = true }) { Text(countryCode) }
@@ -285,7 +280,6 @@ fun NexusApp(context: Context) {
                     }
                     if (otpSent) OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("SMS-код") }, singleLine = true)
                     Button(onClick = {
-                        api.baseUrl = serverUrl
                         launchTask {
                             if (!otpSent) {
                                 api.request("/auth/otp/start", "POST", JSONObject().put("phone", countryCode + phone.trimStart('0')), false)
@@ -307,13 +301,13 @@ fun NexusApp(context: Context) {
                                 }
                             }
                         }
-                    }, enabled = !busy && serverUrl.startsWith("https://") && phone.length >= 7 && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
+                    }, enabled = !busy && phone.length >= 7 && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
                         Text(if (busy) "Подожди..." else if (otpSent) "Подтвердить код" else "Получить SMS-код")
                     }
                     if (otpSent) TextButton(onClick = { otpSent = false; code = "" }) { Text("Изменить номер") }
                     if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(top = 12.dp))
                     if (info.isNotBlank()) Text(info, color = Color(0xFF66D9A4), modifier = Modifier.padding(top = 12.dp))
-                    Text("Нужен запущенный сервер, PostgreSQL и настроенный SMS-провайдер.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
+                    Text("Регистрация защищена SMS-кодом.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
                 }
             } else if (activeChat != null) {
                 Column(Modifier.fillMaxSize()) {
