@@ -10,8 +10,8 @@ android {
         applicationId = "com.nexus.messenger"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -19,6 +19,23 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("NEXUS_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("NEXUS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NEXUS_KEY_ALIAS")
+                keyPassword = System.getenv("NEXUS_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
     }
     buildFeatures { compose = true }
 }
