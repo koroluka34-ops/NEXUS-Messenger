@@ -105,7 +105,7 @@ app.post("/auth/otp/verify", async (req, res, next) => {
     await client.query("BEGIN");
     let result = await client.query("SELECT id, phone, nexus_id, display_name, avatar_url, status FROM users WHERE phone=$1", [phone]);
     let user = result.rows[0];
-    const needsProfile = !user;
+    const needsProfile = !user || user.display_name === "Пользователь";
     if (!user) {
       const nexusId = await uniqueNexusId(client);
       result = await client.query(
