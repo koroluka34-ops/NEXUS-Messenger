@@ -1,5 +1,6 @@
 package com.nexus.messenger
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,89 +25,240 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 private val Ink = Color(0xFF101827)
 private val Panel = Color(0xFF172235)
 private val Accent = Color(0xFF5B8CFF)
 private val Muted = Color(0xFF91A0B7)
 
-data class Chat(val id: Int, val name: String, val preview: String, val color: Color, val unread: Int = 0)
-data class Message(val text: String, val mine: Boolean)
+data class NexusChat(val id: String, val title: String)
+data class NexusMessage(val id: String, val text: String, val mine: Boolean)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NexusApp() }
+        setContent { NexusApp(applicationContext) }
     }
 }
 
+private class NexusApi(context: Context) {
+    private val prefs = context.getSharedPreferences("nexus_session", Context.MODE_PRIVATE)
+    var baseUrl: String
+        get() = prefs.getString("base_url", "") ?: ""
+        set(value) { prefs.edit().putString("base_url", value.trim().trimEnd('/')).apply() }
+    var token: String?
+        get() = prefs.getString("token", null)
+        set(value) { prefs.edit().putString("token", value).apply() }
+
+    suspend fun request(path: String, method: String = "GET", body: JSONObject? = null, authorized: Boolean = true): JSONObject =
+        withContext(Dispatchers.IO) {
+            val root = baseUrl.trim().trimEnd('/')
+            if (!root.startsWith("https://")) throw IllegalStateException("Укажи HTTPS-адрес сервера NEXUS")
+            val connection = (URL(root + path).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Accept", "application/json")
+                if (authorized) token?.let { setRequestProperty("Authorization", "Bearer " + it) }
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+            }
+            try {
+                if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val json = if (text.isBlank()) JSONObject() else JSONObject(text)
+                if (code !in 200..299) throw IllegalStateException(json.optString("error", "Ошибка сервера (" + code + ")"))
+                json
+            } finally { connection.disconnect() }
+        }
+}
+
 @Composable
-fun NexusApp() {
-    val chats = remember { mutableStateListOf(
-        Chat(1, "Алекс", "Привет! Как дела?", Color(0xFF3977B8), 2),
-        Chat(2, "Команда NEXUS", "Обсуждаем обновление", Color(0xFF7A58B5), 5),
-        Chat(3, "Мария", "Отправила фото", Color(0xFFB56B58)),
-        Chat(4, "Даня", "Буду через 10 минут", Color(0xFF398B75))
-    ) }
-    var selected by remember { mutableStateOf<Chat?>(null) }
-    var tab by remember { mutableStateOf(0) }
+fun NexusApp(context: Context) {
+    val api = remember { NexusApi(context) }
+    val scope = rememberCoroutineScope()
+    var serverUrl by remember { mutableStateOf(api.baseUrl) }
+    var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var otpSent by remember { mutableStateOf(false) }
+    var token by remember { mutableStateOf(api.token) }
+    var myNexusId by remember { mutableStateOf("") }
+    var myName by remember { mutableStateOf("") }
+    val chats = remember { mutableStateListOf<NexusChat>() }
+    val messages = remember { mutableStateListOf<NexusMessage>() }
+    var activeChat by remember { mutableStateOf<NexusChat?>(null) }
     var draft by remember { mutableStateOf("") }
-    val messages = remember { mutableStateMapOf<Int, MutableList<Message>>() }
+    var newNexusId by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var info by remember { mutableStateOf("") }
+
+    fun launchTask(block: suspend () -> Unit) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            error = ""
+            info = ""
+            try { block() } catch (e: Exception) { error = e.message ?: "Ошибка" }
+            finally { busy = false }
+        }
+    }
+    suspend fun loadAccount() {
+        val me = api.request("/me").getJSONObject("user")
+        myNexusId = me.optString("nexus_id")
+        myName = me.optString("display_name")
+        val list = api.request("/chats").getJSONArray("chats")
+        chats.clear()
+        for (i in 0 until list.length()) {
+            val c = list.getJSONObject(i)
+            var title = c.optString("title")
+            if (title.isBlank() || title == "null") {
+                val members = c.optJSONArray("members")
+                title = "Личный чат"
+                if (members != null) for (j in 0 until members.length()) {
+                    val m = members.optJSONObject(j)
+                    if (m?.optString("nexusId") != myNexusId) title = m?.optString("displayName") ?: title
+                }
+            }
+            chats.add(NexusChat(c.getString("id"), title))
+        }
+    }
+    LaunchedEffect(token) {
+        if (!token.isNullOrBlank() && api.baseUrl.isNotBlank()) {
+            try { loadAccount() } catch (e: Exception) { error = e.message ?: "Не удалось загрузить аккаунт" }
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel)) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
-            if (selected != null) {
-                val chat = selected!!
-                val history = messages.getOrPut(chat.id) { mutableStateListOf<Message>().also {
-                    it.add(Message(chat.preview, false))
-                } }
+            if (token.isNullOrBlank() || myNexusId.isBlank()) {
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                    Text("NEXUS", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    Text("СВОЙ МЕССЕНДЖЕР", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
+                    Spacer(Modifier.height(28.dp))
+                    Text("Подключение к серверу", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(serverUrl, { serverUrl = it }, Modifier.fillMaxWidth(), label = { Text("HTTPS адрес API") }, placeholder = { Text("https://твой-сервер.onrender.com") }, singleLine = true)
+                    Button(onClick = { api.baseUrl = serverUrl; launchTask { api.request("/health", authorized = false); info = "Сервер доступен" } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить сервер") }
+                    Spacer(Modifier.height(18.dp))
+                    OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("Номер телефона") }, placeholder = { Text("+380...") }, singleLine = true)
+                    if (otpSent) OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("SMS-код") }, singleLine = true)
+                    Button(onClick = {
+                        api.baseUrl = serverUrl
+                        launchTask {
+                            if (!otpSent) {
+                                api.request("/auth/otp/start", "POST", JSONObject().put("phone", phone), false)
+                                otpSent = true
+                                info = "Код отправлен. Проверь SMS."
+                            } else {
+                                val result = api.request("/auth/otp/verify", "POST", JSONObject().put("phone", phone).put("code", code), false)
+                                api.token = result.getString("token")
+                                token = api.token
+                                val me = result.getJSONObject("user")
+                                myNexusId = me.optString("nexus_id")
+                                myName = me.optString("display_name")
+                                info = "Добро пожаловать в NEXUS!"
+                                loadAccount()
+                            }
+                        }
+                    }, enabled = !busy && serverUrl.startsWith("https://") && phone.isNotBlank() && (!otpSent || code.isNotBlank()), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (busy) "Подожди..." else if (otpSent) "Подтвердить код" else "Получить SMS-код")
+                    }
+                    if (otpSent) TextButton(onClick = { otpSent = false; code = "" }) { Text("Изменить номер") }
+                    if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(top = 12.dp))
+                    if (info.isNotBlank()) Text(info, color = Color(0xFF66D9A4), modifier = Modifier.padding(top = 12.dp))
+                    Text("Нужен запущенный сервер, PostgreSQL и настроенный SMS-провайдер.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
+                }
+            } else if (activeChat != null) {
                 Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().background(Panel).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selected = null }) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
-                        Avatar(chat.name, chat.color, 40)
-                        Spacer(Modifier.width(12.dp))
-                        Column { Text(chat.name, color = Color.White, fontWeight = FontWeight.Bold); Text("NEXUS ID · локальный чат", color = Muted, fontSize = 12.sp) }
+                    Row(Modifier.fillMaxWidth().background(Panel).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { activeChat = null; messages.clear() }) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
+                        Column { Text(activeChat!!.title, color = Color.White, fontWeight = FontWeight.Bold); Text("NEXUS Messenger", color = Muted, fontSize = 11.sp) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(history) { msg ->
+                        items(messages) { msg ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.mine) Arrangement.End else Arrangement.Start) {
                                 Text(msg.text, color = Color.White, modifier = Modifier.background(if (msg.mine) Color(0xFF2856A6) else Panel, RoundedCornerShape(16.dp)).padding(12.dp))
                             }
                         }
                     }
                     Row(Modifier.fillMaxWidth().background(Panel).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f), placeholder = { Text("Сообщение…", color = Muted) }, singleLine = true)
-                        IconButton(onClick = { if (draft.isNotBlank()) { history.add(Message(draft.trim(), true)); draft = "" } }) {
-                            Icon(Icons.Default.Send, "Отправить", tint = Accent)
-                        }
+                        OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Сообщение…") }, singleLine = true)
+                        IconButton(enabled = draft.isNotBlank() && !busy, onClick = {
+                            val textToSend = draft.trim()
+                            launchTask {
+                                val chatId = activeChat?.id ?: return@launchTask
+                                val sent = api.request("/chats/" + chatId + "/messages", "POST", JSONObject().put("text", textToSend)).getJSONObject("message")
+                                messages.add(NexusMessage(sent.optString("id"), sent.optString("body"), true))
+                                draft = ""
+                            }
+                        }) { Icon(Icons.Default.Send, "Отправить", tint = Accent) }
                     }
+                    if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(8.dp))
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("NEXUS", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                            Text("ТВОЁ ОБЩЕНИЕ. ТВОИ ПРАВИЛА.", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                            Text(myNexusId, color = Accent, fontSize = 12.sp)
                         }
                         Box(Modifier.size(10.dp).background(Color(0xFF42D392), CircleShape))
                     }
                     when (tab) {
                         0 -> {
-                            Text("Сообщения", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
-                            LazyColumn { items(chats) { chat ->
-                                Row(Modifier.fillMaxWidth().clickable { selected = chat }.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Avatar(chat.name, chat.color, 54)
-                                    Spacer(Modifier.width(14.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(chat.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                                        Text(chat.preview, color = Muted, fontSize = 13.sp, maxLines = 1)
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Сообщения", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { launchTask { loadAccount() } }) { Text("Обновить") }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(newNexusId, { newNexusId = it.uppercase() }, Modifier.weight(1f), label = { Text("NEXUS ID собеседника") }, singleLine = true)
+                                Button(onClick = {
+                                    launchTask {
+                                        val result = api.request("/chats/direct", "POST", JSONObject().put("nexusId", newNexusId))
+                                        val id = result.getString("chatId")
+                                        chats.removeAll { it.id == id }
+                                        chats.add(0, NexusChat(id, newNexusId))
+                                        newNexusId = ""
                                     }
-                                    if (chat.unread > 0) Text(chat.unread.toString(), color = Color.White, modifier = Modifier.background(Accent, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp), fontSize = 12.sp)
+                                }, enabled = !busy && newNexusId.isNotBlank()) { Text("＋") }
+                            }
+                            LazyColumn { items(chats) { chat ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    activeChat = chat
+                                    launchTask {
+                                        val list = api.request("/chats/" + chat.id + "/messages").getJSONArray("messages")
+                                        messages.clear()
+                                        for (i in 0 until list.length()) {
+                                            val m = list.getJSONObject(i)
+                                            messages.add(NexusMessage(m.optString("id"), m.optString("body"), m.optString("sender_nexus_id") == myNexusId))
+                                        }
+                                    }
+                                }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Avatar(chat.title, Color(0xFF3977B8), 50)
+                                    Spacer(Modifier.width(14.dp))
+                                    Column { Text(chat.title, color = Color.White, fontWeight = FontWeight.SemiBold); Text("Открыть переписку", color = Muted, fontSize = 12.sp) }
                                 }
-                                HorizontalDivider(color = Color(0xFF26344A), modifier = Modifier.padding(start = 86.dp))
+                                HorizontalDivider(color = Color(0xFF26344A), modifier = Modifier.padding(start = 82.dp))
                             } }
                         }
-                        1 -> CenterPage("Контакты", "Здесь появятся пользователи NEXUS и поиск по NEXUS ID.")
-                        else -> CenterPage("Профиль", "Твой профиль NEXUS\nРегистрация и NEXUS ID будут подключены следующим этапом.")
+                        1 -> CenterPage("Контакты", "Добавляй собеседников по их NEXUS ID.")
+                        else -> Column(Modifier.fillMaxWidth().padding(24.dp)) {
+                            Text("Профиль", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text(myName, color = Color.White, fontSize = 18.sp)
+                            Text("Твой NEXUS ID: " + myNexusId, color = Accent)
+                            TextButton(onClick = { api.token = null; token = null; myNexusId = ""; myName = ""; chats.clear() }) { Text("Выйти из аккаунта") }
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     NavigationBar(containerColor = Panel) {
@@ -114,6 +266,8 @@ fun NexusApp() {
                         NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Contacts, null) }, label = { Text("Контакты") })
                         NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Профиль") })
                     }
+                    if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), modifier = Modifier.padding(8.dp))
+                    if (info.isNotBlank()) Text(info, color = Color(0xFF66D9A4), modifier = Modifier.padding(8.dp))
                 }
             }
         }
