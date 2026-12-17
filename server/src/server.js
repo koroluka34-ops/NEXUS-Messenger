@@ -29,6 +29,8 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID;
 const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN;
 const TWILIO_VERIFY_SERVICE_SID = process.env.TWILIO_VERIFY_SERVICE_SID;
+const DEMO_OTP = process.env.DEMO_OTP === "true";
+const DEMO_CODE = "123456";
 
 function requireConfig() {
   if (!pool) throw Object.assign(new Error("DATABASE_URL is not configured"), { status: 503 });
@@ -54,6 +56,7 @@ async function uniqueNexusId(client) {
   throw new Error("Не удалось создать NEXUS ID");
 }
 async function sendOtp(phone) {
+  if (DEMO_OTP) return;
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_VERIFY_SERVICE_SID) {
     throw Object.assign(new Error("SMS-провайдер не настроен. Добавьте секреты Twilio в переменные окружения сервера."), { status: 503 });
   }
@@ -86,7 +89,7 @@ app.get("/health", async (_req, res) => {
     try { await pool.query("SELECT 1"); database = "connected"; }
     catch { database = "error"; }
   }
-  res.json({ ok: true, service: "NEXUS Messenger API", version: "0.2.0", database });
+  res.json({ ok: true, service: "NEXUS Messenger API", version: "0.2.0", database, auth_mode: DEMO_OTP ? "demo" : "sms" });
 });
 
 app.post("/auth/otp/start", async (req, res, next) => {
@@ -104,8 +107,8 @@ app.post("/auth/otp/verify", async (req, res, next) => {
     requireConfig();
     const { phone, code } = req.body || {};
     if (!validPhone(phone) || typeof code !== "string" || !/^\d{4,10}$/.test(code)) return res.status(400).json({ error: "Проверь номер и код" });
-    if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_VERIFY_SERVICE_SID) return res.status(503).json({ error: "SMS-провайдер не настроен" });
-    const approved = await verifyOtp(phone, code);
+    if (!DEMO_OTP && (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_VERIFY_SERVICE_SID)) return res.status(503).json({ error: "SMS-провайдер не настроен" });
+    const approved = DEMO_OTP ? code === DEMO_CODE : await verifyOtp(phone, code);
     if (!approved) return res.status(400).json({ error: "Неверный или просроченный код" });
     await client.query("BEGIN");
     let result = await client.query("SELECT id, phone, nexus_id, display_name, avatar_url, status FROM users WHERE phone=$1", [phone]);
