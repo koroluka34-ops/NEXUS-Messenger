@@ -1,7 +1,16 @@
 package com.nexus.messenger
 
 import android.content.Context
+import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.app.DownloadManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -47,6 +56,80 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+private data class NexusUpdate(val version: String, val url: String, val notes: String)
+
+private suspend fun checkNexusUpdate(context: Context): NexusUpdate? = withContext(Dispatchers.IO) {
+    val connection = URL("https://api.github.com/repos/koroluka34-ops/NEXUS-Messenger/releases/latest").openConnection() as HttpURLConnection
+    try {
+        connection.connectTimeout = 10000
+        connection.readTimeout = 10000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        connection.setRequestProperty("User-Agent", "NEXUS-Messenger-Android")
+        if (connection.responseCode !in 200..299) return@withContext null
+        val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        val tag = release.optString("tag_name").removePrefix("v")
+        val assets = release.optJSONArray("assets") ?: org.json.JSONArray()
+        var apkUrl = ""
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            if (asset.optString("name").endsWith(".apk", true)) { apkUrl = asset.optString("browser_download_url"); break }
+        }
+        if (apkUrl.isBlank() || tag.isBlank()) return@withContext null
+        val installed = if (Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0)).versionName ?: "0.0.0"
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
+        }
+        fun parts(v: String) = v.split(".").map { it.toIntOrNull() ?: 0 }
+        val remote = parts(tag); val local = parts(installed)
+        val newer = (0 until maxOf(remote.size, local.size)).firstNotNullOfOrNull { i ->
+            val a = remote.getOrElse(i) { 0 }; val b = local.getOrElse(i) { 0 }
+            if (a != b) a > b else null
+        } ?: false
+        if (newer) NexusUpdate(tag, apkUrl, release.optString("body")) else null
+    } finally { connection.disconnect() }
+}
+
+private fun startNexusApkDownload(context: Context, update: NexusUpdate, onStatus: (String) -> Unit) {
+    if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+        onStatus("Разреши установку обновлений для NEXUS и нажми «Установить» ещё раз.")
+        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return
+    }
+    val request = DownloadManager.Request(Uri.parse(update.url))
+        .setTitle("Обновление NEXUS " + update.version)
+        .setDescription("Загрузка обновления приложения")
+        .setMimeType("application/vnd.android.package-archive")
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "NEXUS-Messenger-" + update.version + ".apk")
+    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    val downloadId = manager.enqueue(request)
+    onStatus("Загружаю обновление…")
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != downloadId) return
+            try {
+                val uri = manager.getUriForDownloadedFile(downloadId)
+                if (uri != null) {
+                    val install = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(install)
+                    onStatus("APK загружен. Подтверди установку Android.")
+                } else onStatus("Не удалось загрузить APK. Попробуй позже.")
+            } catch (e: Exception) { onStatus(e.message ?: "Не удалось открыть установщик") }
+            try { context.unregisterReceiver(this) } catch (_: Exception) {}
+        }
+    }
+    val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+    if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    else {
+        @Suppress("DEPRECATION")
+        context.registerReceiver(receiver, filter)
+    }
+}
+
 private class NexusApi(context: Context) {
     private val prefs = context.getSharedPreferences("nexus_session", Context.MODE_PRIVATE)
     var baseUrl: String
@@ -86,6 +169,9 @@ private class NexusApi(context: Context) {
 @Composable
 fun NexusApp(context: Context) {
     val api = remember { NexusApi(context) }
+    var availableUpdate by remember { mutableStateOf<NexusUpdate?>(null) }
+    var updateStatus by remember { mutableStateOf("") }
+    var checkingUpdate by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var serverUrl by remember { mutableStateOf(api.baseUrl) }
     var phone by remember { mutableStateOf("") }
@@ -138,6 +224,11 @@ fun NexusApp(context: Context) {
             }
             chats.add(NexusChat(c.getString("id"), title))
         }
+    }
+    LaunchedEffect(Unit) {
+        checkingUpdate = true
+        try { availableUpdate = checkNexusUpdate(context) } catch (_: Exception) { }
+        finally { checkingUpdate = false }
     }
     LaunchedEffect(token) {
         if (!token.isNullOrBlank() && api.baseUrl.isNotBlank() && !profileSetup) {
@@ -253,6 +344,15 @@ fun NexusApp(context: Context) {
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
+                    if (availableUpdate != null) {
+                        Row(Modifier.fillMaxWidth().background(Color(0xFF20385A)).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Доступно обновление " + availableUpdate!!.version, color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(updateStatus.ifBlank { "Новая версия NEXUS готова" }, color = Color(0xFFCFDFFF), fontSize = 12.sp)
+                            }
+                            Button(onClick = { startNexusApkDownload(context, availableUpdate!!) { updateStatus = it } }) { Text("Установить") }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("NEXUS", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
@@ -302,6 +402,15 @@ fun NexusApp(context: Context) {
                             Text("Профиль", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             Text(myName, color = Color.White, fontSize = 18.sp)
                             Text("Твой NEXUS ID: " + myNexusId, color = Accent)
+                            TextButton(onClick = {
+                                launchTask {
+                                    checkingUpdate = true
+                                    availableUpdate = checkNexusUpdate(context)
+                                    updateStatus = if (availableUpdate == null) "У тебя последняя версия." else "Найдено обновление " + availableUpdate!!.version
+                                    checkingUpdate = false
+                                }
+                            }) { Text(if (checkingUpdate) "Проверяем…" else "Проверить обновления") }
+                            if (updateStatus.isNotBlank()) Text(updateStatus, color = Muted, fontSize = 12.sp)
                             TextButton(onClick = { api.token = null; token = null; myNexusId = ""; myName = ""; chats.clear() }) { Text("Выйти из аккаунта") }
                         }
                     }
