@@ -105,6 +105,7 @@ app.post("/auth/otp/verify", async (req, res, next) => {
     await client.query("BEGIN");
     let result = await client.query("SELECT id, phone, nexus_id, display_name, avatar_url, status FROM users WHERE phone=$1", [phone]);
     let user = result.rows[0];
+    const needsProfile = !user;
     if (!user) {
       const nexusId = await uniqueNexusId(client);
       result = await client.query(
@@ -115,11 +116,27 @@ app.post("/auth/otp/verify", async (req, res, next) => {
     }
     await client.query("COMMIT");
     const token = jwt.sign({ sub: user.id, nexusId: user.nexus_id }, JWT_SECRET, { expiresIn: "30d" });
-    res.json({ ok: true, token, user });
+    res.json({ ok: true, token, needs_profile: needsProfile, user });
   } catch (e) {
     if (client) await client.query("ROLLBACK").catch(() => {});
     next(e);
   } finally { client?.release(); }
+});
+
+app.post("/auth/profile/setup", auth, async (req, res, next) => {
+  try {
+    requireConfig();
+    const firstName = typeof req.body?.firstName === "string" ? req.body.firstName.trim().slice(0, 32) : "";
+    const lastName = typeof req.body?.lastName === "string" ? req.body.lastName.trim().slice(0, 32) : "";
+    if (!firstName) return res.status(400).json({ error: "Введи имя" });
+    const displayName = [firstName, lastName].filter(Boolean).join(" ");
+    const result = await pool.query(
+      "UPDATE users SET display_name=$1, updated_at=NOW() WHERE id=$2 RETURNING id,phone,nexus_id,display_name,avatar_url,status",
+      [displayName, req.user.sub]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: "Аккаунт не найден" });
+    res.json({ ok: true, user: result.rows[0] });
+  } catch (e) { next(e); }
 });
 
 app.get("/me", auth, async (req, res, next) => {
